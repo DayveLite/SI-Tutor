@@ -52,24 +52,34 @@ export interface FirestoreErrorInfo {
   };
 }
 
+const usingCustomFirebaseEnv = Boolean(
+  import.meta.env.VITE_FIREBASE_API_KEY && import.meta.env.VITE_FIREBASE_PROJECT_ID
+);
+
 const resolvedFirebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || defaultFirebaseConfig.apiKey,
   authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || defaultFirebaseConfig.authDomain,
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || defaultFirebaseConfig.projectId,
   storageBucket:
     import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
-    (defaultFirebaseConfig as { storageBucket?: string }).storageBucket,
+    (usingCustomFirebaseEnv
+      ? undefined
+      : (defaultFirebaseConfig as { storageBucket?: string }).storageBucket),
   messagingSenderId:
     import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
-    (defaultFirebaseConfig as { messagingSenderId?: string }).messagingSenderId,
+    (usingCustomFirebaseEnv
+      ? undefined
+      : (defaultFirebaseConfig as { messagingSenderId?: string }).messagingSenderId),
   appId: import.meta.env.VITE_FIREBASE_APP_ID || defaultFirebaseConfig.appId,
   firestoreDatabaseId:
     import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
-    defaultFirebaseConfig.firestoreDatabaseId,
+    (usingCustomFirebaseEnv ? undefined : defaultFirebaseConfig.firestoreDatabaseId),
 };
 
 const app = getApps().length ? getApps()[0] : initializeApp(resolvedFirebaseConfig);
-export const db = getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId);
+export const db = resolvedFirebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 
 export function handleFirestoreError(

@@ -473,7 +473,7 @@ describe('SI-Tutor Production Security, RBAC, Paystack, AI Gateway & PostgreSQL 
       };
       const rawValid = JSON.stringify(validChargePayload);
 
-      const badSigRes = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      const badSigRes = await fetch(`${srv.baseUrl}/api/payments/webhook`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -492,7 +492,7 @@ describe('SI-Tutor Production Security, RBAC, Paystack, AI Gateway & PostgreSQL 
           amount: 100, // 1 NGN instead of 9,500 NGN
         },
       });
-      const underpaidRes = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      const underpaidRes = await fetch(`${srv.baseUrl}/api/payments/webhook`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -511,7 +511,7 @@ describe('SI-Tutor Production Security, RBAC, Paystack, AI Gateway & PostgreSQL 
           currency: 'USD',
         },
       });
-      const wrongCurrencyRes = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      const wrongCurrencyRes = await fetch(`${srv.baseUrl}/api/payments/webhook`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -522,7 +522,7 @@ describe('SI-Tutor Production Security, RBAC, Paystack, AI Gateway & PostgreSQL 
       assert.equal(wrongCurrencyRes.status, 400);
 
       // 11. Valid webhook activates Pro Monthly subscription
-      const okRes = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      const okRes = await fetch(`${srv.baseUrl}/api/payments/webhook`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -547,7 +547,7 @@ describe('SI-Tutor Production Security, RBAC, Paystack, AI Gateway & PostgreSQL 
       assert.equal(billingJson.transactions.length, 1);
 
       // 10. Duplicate webhook delivery is idempotently ignored
-      const dupRes = await fetch(`${srv.baseUrl}/api/paystack/webhook`, {
+      const dupRes = await fetch(`${srv.baseUrl}/api/payments/webhook`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

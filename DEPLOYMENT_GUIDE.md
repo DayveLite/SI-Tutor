@@ -119,7 +119,7 @@ Expected HTTP `200` response:
 In the Paystack Dashboard (**Settings -> API Keys & Webhooks**):
 - **Live Webhook URL:**
   ```
-  https://<your-backend-domain>/api/paystack/webhook
+  https://<your-ethiodeploy-domain>/api/payments/webhook
   ```
 - **Live Callback URL:**
   ```

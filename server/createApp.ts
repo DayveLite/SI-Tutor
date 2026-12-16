@@ -322,7 +322,7 @@ export async function createAppServer(options: AppServerOptions) {
 
   // Paystack webhook MUST receive raw unparsed JSON body for HMAC-SHA512 verification
   app.post(
-    '/api/paystack/webhook',
+    ['/api/payments/webhook', '/api/paystack/webhook'],
     express.raw({ type: 'application/json', limit: '1mb' }),
     async (req, res) => {
       const signature = req.header('x-paystack-signature');
