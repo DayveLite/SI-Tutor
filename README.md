@@ -42,4 +42,4 @@ SI-Tutor is a real-time AI teaching platform built for **all learners** — seco
 - **Run production server**: `NODE_ENV=production npm start`
 
 For full production deployment instructions on **Vercel** and **EthioDeploy**, see [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md).
-Deployment configuration updated.
+
