@@ -13,6 +13,8 @@ import {
   Shield,
   Users,
 } from 'lucide-react';
+import { apiFetch, getWsUrl } from '../lib/api';
+import { getCurrentIdToken } from '../lib/firebase';
 import type {
   AiCapability,
   BoardOperation,
@@ -22,31 +24,20 @@ import type {
   ClassroomPoll,
   ClassroomRoom,
   LearnerProfile,
+  PublicRoomSummary,
   SharedMaterial,
 } from '../shared/types';
 import { CollaborativeWhiteboard, type RemoteCursor } from './CollaborativeWhiteboard';
 import { TeachingOrchestratorPanel, type GatewayMetaBadge } from './TeachingOrchestratorPanel';
 
-interface RoomListItem {
-  id: string;
-  inviteCode: string;
-  title: string;
-  topic: string;
-  mode: ClassroomMode;
-  maxParticipants: number;
-  hostName: string;
-  onlineCount: number;
-  elementsCount: number;
-  conceptProgress: number;
-  updatedAt: string;
-}
-
 interface Props {
   profile: LearnerProfile;
+  isAuthenticated: boolean;
   initialRoomId?: string | null;
   allowPdfExport: boolean;
   allowReplay: boolean;
   onRequestUpgrade: (reason: string) => void;
+  onRequireAuth: (message?: string) => void;
   onSaveSessionToHistory: (session: {
     id: string;
     mode: 'classroom_small' | 'classroom_large';
@@ -62,13 +53,15 @@ type SideTab = 'ai' | 'chat' | 'people' | 'polls' | 'materials';
 
 export function ClassroomView({
   profile,
+  isAuthenticated,
   initialRoomId,
   allowPdfExport,
   allowReplay,
   onRequestUpgrade,
+  onRequireAuth,
   onSaveSessionToHistory,
 }: Props) {
-  const [roomsList, setRoomsList] = useState<RoomListItem[]>([]);
+  const [roomsList, setRoomsList] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [activeRoom, setActiveRoom] = useState<ClassroomRoom | null>(null);
   const [remoteCursors, setRemoteCursors] = useState<Record<string, RemoteCursor>>({});
@@ -79,6 +72,7 @@ export function ClassroomView({
   const [createTopic, setCreateTopic] = useState('');
   const [createMode, setCreateMode] = useState<ClassroomMode>('classroom_small');
   const [createMaxParticipants, setCreateMaxParticipants] = useState(15);
+  const [createIsPublic, setCreateIsPublic] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [creatingRoom, setCreatingRoom] = useState(false);
@@ -104,7 +98,7 @@ export function ClassroomView({
   async function fetchRooms() {
     setLoadingRooms(true);
     try {
-      const res = await fetch('/api/rooms');
+      const res = await apiFetch('/api/rooms');
       const data = await res.json();
       if (res.ok && Array.isArray(data.rooms)) {
         setRoomsList(data.rooms);
@@ -118,20 +112,30 @@ export function ClassroomView({
 
   useEffect(() => {
     void fetchRooms();
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
-    if (initialRoomId && !activeRoom) {
-      void joinRoomByIdOrCode(initialRoomId);
+    if (initialRoomId && !activeRoom && isAuthenticated) {
+      void joinRoomByCodeOrId({ roomId: initialRoomId });
     }
-  }, [initialRoomId]);
+  }, [initialRoomId, isAuthenticated]);
 
-  async function joinRoomByIdOrCode(idOrCode: string) {
+  async function joinRoomByCodeOrId(params: { inviteCode?: string; roomId?: string }) {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in with your account to join a live collaborative classroom.');
+      return;
+    }
     setLobbyError(null);
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(idOrCode.trim())}`);
+      const res = await apiFetch('/api/rooms/join', {
+        method: 'POST',
+        body: JSON.stringify(params),
+      });
       const data = await res.json();
       if (!res.ok || !data.room) {
+        if (res.status === 401) {
+          onRequireAuth('Sign in to join this classroom.');
+        }
         setLobbyError(data.error || 'Classroom not found. Check the invite code.');
         return;
       }
@@ -141,28 +145,31 @@ export function ClassroomView({
     }
   }
 
-  // WebSocket lifecycle tied to activeRoom.id
+  // WebSocket lifecycle tied to activeRoom.id using first-message Firebase token authentication
   useEffect(() => {
-    if (!activeRoom?.id) return;
+    if (!activeRoom?.id || !isAuthenticated) return;
     const roomId = activeRoom.id;
     let closedByUser = false;
 
     function connect() {
-      const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const role = activeRoom?.hostId === profile.uid ? 'host' : 'participant';
-      const url = `${proto}://${window.location.host}/ws?roomId=${encodeURIComponent(roomId)}&participantId=${encodeURIComponent(profile.uid)}&name=${encodeURIComponent(profile.displayName || 'Learner')}&role=${role}`;
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(getWsUrl());
       wsRef.current = ws;
 
-      ws.onopen = () => {
-        setWsConnected(true);
-        setWsNotice(null);
+      ws.onopen = async () => {
+        const token = await getCurrentIdToken();
+        if (!token) {
+          ws.close(4401, 'Missing Firebase ID token');
+          return;
+        }
+        ws.send(JSON.stringify({ type: 'auth', token, roomId }));
       };
 
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data) as { type: string; [key: string]: unknown };
           if (msg.type === 'room:init' && msg.room) {
+            setWsConnected(true);
+            setWsNotice(null);
             setActiveRoom(msg.room as ClassroomRoom);
           } else if (msg.type === 'board:op' && Array.isArray(msg.elements)) {
             setActiveRoom((prev) =>
@@ -212,10 +219,14 @@ export function ClassroomView({
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsConnected(false);
+        if (ev.code === 4401 || ev.code === 4403 || ev.code === 4404) {
+          closedByUser = true;
+          return;
+        }
         if (!closedByUser) {
-          reconnectTimerRef.current = window.setTimeout(connect, 1800);
+          reconnectTimerRef.current = window.setTimeout(connect, 2000);
         }
       };
     }
@@ -231,7 +242,7 @@ export function ClassroomView({
       wsRef.current = null;
       setRemoteCursors({});
     };
-  }, [activeRoom?.id, profile.uid, profile.displayName]);
+  }, [activeRoom?.id, isAuthenticated]);
 
   function sendWs(payload: Record<string, unknown>) {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -241,6 +252,10 @@ export function ClassroomView({
 
   async function handleCreateRoom(e: React.FormEvent) {
     e.preventDefault();
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in with your account to host a new live classroom.');
+      return;
+    }
     if (!createTitle.trim()) {
       setLobbyError('Enter a classroom title.');
       return;
@@ -248,23 +263,23 @@ export function ClassroomView({
     setCreatingRoom(true);
     setLobbyError(null);
     try {
-      const res = await fetch('/api/rooms', {
+      const res = await apiFetch('/api/rooms', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
-          hostName: profile.displayName,
           title: createTitle.trim(),
           topic: createTopic.trim() || createTitle.trim(),
           mode: createMode,
           maxParticipants: createMaxParticipants,
+          isPublic: createIsPublic,
           audience: profile.audience,
           experienceLevel: profile.experienceLevel,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 403 && data.requiredPlan) {
+        if (res.status === 401) {
+          onRequireAuth('Sign in to create a live classroom.');
+        } else if (res.status === 403 && data.requiredPlan) {
           onRequestUpgrade(data.error);
         }
         setLobbyError(data.error || 'Could not create classroom.');
@@ -305,11 +320,9 @@ export function ClassroomView({
     setLoadingLesson(true);
     setAiError(null);
     try {
-      const res = await fetch('/api/ai/lesson', {
+      const res = await apiFetch('/api/ai/lesson', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
           roomId: activeRoom.id,
           topic: params.topic,
           audience: profile.audience,
@@ -341,14 +354,11 @@ export function ClassroomView({
     setAiError(null);
     const step = activeRoom.orchestration.steps[activeRoom.orchestration.currentStepIndex];
     try {
-      const res = await fetch('/api/ai/interrupt', {
+      const res = await apiFetch('/api/ai/interrupt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
           roomId: activeRoom.id,
           question,
-          askedBy: profile.displayName,
           topic: activeRoom.topic,
           currentStepTitle: step?.title || activeRoom.topic,
           currentStepSummary: step?.explanation || '',
@@ -375,22 +385,23 @@ export function ClassroomView({
 
   async function handleOrchestrationAction(action: 'next' | 'resume' | 'jump', stepIndex?: number) {
     if (!activeRoom) return;
-    await fetch(`/api/rooms/${encodeURIComponent(activeRoom.id)}/orchestration`, {
+    const res = await apiFetch(`/api/rooms/${encodeURIComponent(activeRoom.id)}/orchestration`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, stepIndex }),
     });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setAiError(data.error || 'Only the session host can update lesson steps.');
+    }
   }
 
   async function handleGenerateSessionSummary() {
     if (!activeRoom) return;
     setSummaryLoading(true);
     try {
-      const res = await fetch('/api/ai/summarize', {
+      const res = await apiFetch('/api/ai/summarize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
           roomId: activeRoom.id,
           topic: activeRoom.topic,
           messages: activeRoom.messages,
@@ -448,7 +459,7 @@ export function ClassroomView({
             />
             <button
               type="button"
-              onClick={() => joinCodeInput.trim() && void joinRoomByIdOrCode(joinCodeInput)}
+              onClick={() => joinCodeInput.trim() && void joinRoomByCodeOrId({ inviteCode: joinCodeInput.trim() })}
               className="px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap cursor-pointer"
             >
               Join Code
@@ -539,6 +550,18 @@ export function ClassroomView({
               </div>
             </div>
 
+            <label className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={createIsPublic}
+                onChange={(e) => setCreateIsPublic(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                List in public classroom directory (unchecked keeps the session private and invite-code only)
+              </span>
+            </label>
+
             <button
               type="submit"
               disabled={creatingRoom}
@@ -552,14 +575,14 @@ export function ClassroomView({
           {/* Active Classrooms Directory */}
           <div className="lg:col-span-7 space-y-4">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              Active Live Classrooms
+              Public & Joined Classrooms
             </h2>
 
             {loadingRooms ? (
               <div className="p-8 text-center text-sm text-slate-500">Loading classrooms...</div>
             ) : roomsList.length === 0 ? (
               <div className="p-8 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm text-slate-500">
-                No active rooms yet. Create one on the left to begin.
+                No active public rooms yet. Create one on the left or join via private invite code.
               </div>
             ) : (
               <div className="space-y-3">
@@ -570,8 +593,8 @@ export function ClassroomView({
                   >
                     <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {room.inviteCode}
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          {room.isPublic ? 'Public Room' : 'Your Session'}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>Host: {room.hostName}</span>
@@ -590,7 +613,7 @@ export function ClassroomView({
 
                     <button
                       type="button"
-                      onClick={() => void joinRoomByIdOrCode(room.id)}
+                      onClick={() => void joinRoomByCodeOrId({ roomId: room.id })}
                       className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Join Classroom

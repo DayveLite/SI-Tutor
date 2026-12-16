@@ -353,3 +353,62 @@ export function applyPaystackWebhookEvent(params: {
 
   return { subscription: nextSub, transactions: nextTx };
 }
+
+export function verifyPaystackAmountAndCurrency(params: {
+  planId: PlanId;
+  paidAmountKobo: unknown;
+  currency: unknown;
+  expectedAmountKobo?: number;
+  planOverrides?: Partial<Record<PlanId, Partial<PlanConfig>>>;
+}): { valid: boolean; reason?: string; expectedAmountKobo: number } {
+  const plan = getPlanConfig(params.planId, params.planOverrides);
+  const expectedAmountKobo =
+    typeof params.expectedAmountKobo === 'number' && params.expectedAmountKobo > 0
+      ? params.expectedAmountKobo
+      : Math.round(plan.priceNgn * 100);
+
+  if (params.planId === 'free' || expectedAmountKobo <= 0) {
+    return { valid: false, expectedAmountKobo, reason: 'Free plans do not accept paid verification.' };
+  }
+
+  const paidAmount = Number(params.paidAmountKobo);
+  if (!Number.isFinite(paidAmount) || paidAmount < expectedAmountKobo) {
+    return {
+      valid: false,
+      expectedAmountKobo,
+      reason: `Paid amount (${paidAmount || 0} kobo) does not match required plan amount (${expectedAmountKobo} kobo).`,
+    };
+  }
+
+  const currency = String(params.currency || '').trim().toUpperCase();
+  if (currency !== 'NGN') {
+    return {
+      valid: false,
+      expectedAmountKobo,
+      reason: `Unexpected currency "${currency || 'missing'}"; expected NGN.`,
+    };
+  }
+
+  return { valid: true, expectedAmountKobo };
+}
+
+export function buildPaystackWebhookEventKey(payload: PaystackWebhookPayload): string {
+  const event = String(payload.event || 'unknown').trim();
+  const ref = String(payload.data?.reference || '').trim();
+  const subCode = String(payload.data?.subscription_code || '').trim();
+  const status = String(payload.data?.status || '').trim();
+  const paidAt = String(payload.data?.paid_at || '').trim();
+  if (ref) {
+    return `${event}:${ref}:${status || 'na'}`;
+  }
+  if (subCode) {
+    return `${event}:${subCode}:${paidAt || 'na'}`;
+  }
+  const digest = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(payload))
+    .digest('hex')
+    .slice(0, 24);
+  return `${event}:${digest}`;
+}
+

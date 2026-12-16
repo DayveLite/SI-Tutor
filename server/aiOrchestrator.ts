@@ -60,15 +60,22 @@ export class AiGatewayError extends Error {
 }
 
 export interface AiOrchestratorStoreDeps {
-  getConfig: () => {
-    models: OpenRouterModelSpec[];
-    capabilityRoutes: Record<AiCapability, CapabilityModelAssignment>;
-  };
-  getSubscription: (userId: string) => SubscriptionRecord | null | undefined;
-  getMonthlyTokensUsed: (userId: string) => number;
-  getMonthlyLessonsUsed: (userId: string) => number;
+  getConfig: () =>
+    | {
+        models: OpenRouterModelSpec[];
+        capabilityRoutes: Record<AiCapability, CapabilityModelAssignment>;
+      }
+    | Promise<{
+        models: OpenRouterModelSpec[];
+        capabilityRoutes: Record<AiCapability, CapabilityModelAssignment>;
+      }>;
+  getSubscription: (
+    userId: string
+  ) => SubscriptionRecord | null | undefined | Promise<SubscriptionRecord | null | undefined>;
+  getMonthlyTokensUsed: (userId: string) => number | Promise<number>;
+  getMonthlyLessonsUsed: (userId: string) => number | Promise<number>;
   getPlanOverrides: () => Partial<Record<PlanId, Partial<PlanConfig>>>;
-  recordUsage: (entry: AiUsageRecord) => void;
+  recordUsage: (entry: AiUsageRecord) => void | Promise<void>;
 }
 
 function getOpenRouterApiKey(): string | null {
@@ -124,20 +131,13 @@ export function createAiOrchestrator(deps: AiOrchestratorStoreDeps) {
   async function executeUnifiedAiRequest<T = string>(
     req: UnifiedAiRequest
   ): Promise<UnifiedAiResult<T>> {
-    const apiKey = getOpenRouterApiKey();
-    if (!apiKey) {
-      throw new AiGatewayError(
-        'OPENROUTER_API_KEY is not configured on the server. Add OPENROUTER_API_KEY in Settings > Secrets.',
-        503,
-        'missing_api_key'
-      );
-    }
-
-    const subscription = deps.getSubscription(req.userId);
+    const subscription = await deps.getSubscription(req.userId);
+    const monthlyTokensUsed = await deps.getMonthlyTokensUsed(req.userId);
+    const monthlyLessonsUsed = await deps.getMonthlyLessonsUsed(req.userId);
     const quota = evaluateAiQuota({
       subscription,
-      monthlyTokensUsed: deps.getMonthlyTokensUsed(req.userId),
-      monthlyLessonsUsed: deps.getMonthlyLessonsUsed(req.userId),
+      monthlyTokensUsed,
+      monthlyLessonsUsed,
       isLessonCreation: req.isLessonCreation,
       planOverrides: deps.getPlanOverrides(),
     });
@@ -151,12 +151,21 @@ export function createAiOrchestrator(deps: AiOrchestratorStoreDeps) {
       );
     }
 
+    const apiKey = getOpenRouterApiKey();
+    if (!apiKey) {
+      throw new AiGatewayError(
+        'OPENROUTER_API_KEY is not configured on the server. Add OPENROUTER_API_KEY in server environment secrets.',
+        503,
+        'missing_api_key'
+      );
+    }
+
     const requiredModalities: AiModality[] = ['text'];
     const hasImages = Array.isArray(req.imageUrls) && req.imageUrls.length > 0;
     if (hasImages) requiredModalities.push('image');
     if (req.jsonSchema) requiredModalities.push('structured_output');
 
-    const { models, capabilityRoutes } = deps.getConfig();
+    const { models, capabilityRoutes } = await deps.getConfig();
     const resolution = resolveCandidateModelsForRequest({
       capability: req.capability,
       routes: capabilityRoutes,
@@ -253,7 +262,7 @@ export function createAiOrchestrator(deps: AiOrchestratorStoreDeps) {
           lastError = classified;
           lastRawErrorMessage = errMsg;
 
-          deps.recordUsage({
+          await deps.recordUsage({
             id: `aiu_${crypto.randomBytes(4).toString('hex')}`,
             userId: req.userId,
             planId: quota.effectivePlanId,
@@ -313,7 +322,7 @@ export function createAiOrchestrator(deps: AiOrchestratorStoreDeps) {
         );
 
         const usedModelId = payload.model || candidate.model.id;
-        deps.recordUsage({
+        await deps.recordUsage({
           id: `aiu_${crypto.randomBytes(4).toString('hex')}`,
           userId: req.userId,
           planId: quota.effectivePlanId,
@@ -358,7 +367,7 @@ export function createAiOrchestrator(deps: AiOrchestratorStoreDeps) {
         lastError = classified;
         lastRawErrorMessage = classified.userMessage;
 
-        deps.recordUsage({
+        await deps.recordUsage({
           id: `aiu_${crypto.randomBytes(4).toString('hex')}`,
           userId: req.userId,
           planId: quota.effectivePlanId,

@@ -1,0 +1,30 @@
+# EthioDeploy Persistent Service Configuration (Express + WebSockets + PostgreSQL)
+# Deploy the frontend separately on Vercel (never deploy server.ts as a Vercel serverless function).
+service:
+  name: si-tutor-backend
+  runtime: docker
+  dockerfile: Dockerfile
+  port: 3000
+  instances: 1
+  healthcheck:
+    path: /api/health
+    intervalSeconds: 30
+    timeoutSeconds: 5
+  websockets:
+    enabled: true
+    path: /ws
+
+databases:
+  - name: si-tutor-postgres
+    engine: postgresql
+    version: "16"
+    envVar: DATABASE_URL
+
+env:
+  NODE_ENV: production
+  PORT: "3000"
+  DATABASE_SSL: "true"
+  # Set secrets in EthioDeploy dashboard:
+  # FRONTEND_URL, APP_URL, ALLOWED_ORIGINS,
+  # DATABASE_URL, FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY,
+  # SI_TUTOR_ADMIN_EMAILS, OPENROUTER_API_KEY, PAYSTACK_SECRET_KEY, PAYSTACK_PUBLIC_KEY, PAYSTACK_WEBHOOK_SECRET

@@ -111,6 +111,7 @@ export interface LearnerProfile {
   experienceLevel: ExperienceLevel;
   goals: string;
   subjects: string[];
+  onboardingCompleted?: boolean;
 }
 
 export type WhiteboardTool =
@@ -356,6 +357,7 @@ export interface ClassroomRoom {
   title: string;
   topic: string;
   mode: ClassroomMode;
+  isPublic?: boolean;
   maxParticipants: number;
   hostId: string;
   hostName: string;
@@ -370,6 +372,20 @@ export interface ClassroomRoom {
   orchestration: TeachingOrchestrationState;
   sessionSummary: string;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicRoomSummary {
+  id: string;
+  title: string;
+  topic: string;
+  mode: ClassroomMode;
+  isPublic: boolean;
+  maxParticipants: number;
+  hostName: string;
+  onlineCount: number;
+  elementsCount: number;
+  conceptProgress: number;
   updatedAt: string;
 }
 

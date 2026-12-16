@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { Moon, Sun } from 'lucide-react';
+import { Loader2, Moon, Sun } from 'lucide-react';
+import { apiFetch } from './lib/api';
 import {
   auth,
   listAcademyProgress,
@@ -9,7 +10,6 @@ import {
   saveAcademyModuleProgress,
   saveTeachingSessionRecord,
   saveUserProfile,
-  signInWithGoogle,
   signOutUser,
   type SavedSessionSummary,
 } from './lib/firebase';
@@ -23,9 +23,11 @@ import type {
 } from './shared/types';
 import { DEFAULT_PLANS } from './utils/paystack';
 import { AcademyView } from './components/AcademyView';
+import { AuthModal } from './components/AuthModal';
 import { BillingView } from './components/BillingView';
 import { ClassroomView } from './components/ClassroomView';
 import { HistoryView } from './components/HistoryView';
+import { OnboardingView } from './components/OnboardingView';
 import { OverviewView } from './components/OverviewView';
 import { PersonalTutorView } from './components/PersonalTutorView';
 import { TopBar, type AppTab } from './components/TopBar';
@@ -33,6 +35,7 @@ import { TopBar, type AppTab } from './components/TopBar';
 const LOCAL_PROFILE_KEY = 'si_tutor_profile_v1';
 const LOCAL_SESSIONS_KEY = 'si_tutor_sessions_v1';
 const LOCAL_ACADEMY_KEY = 'si_tutor_academy_v1';
+const LOCAL_ONBOARDING_PREFIX = 'si_tutor_onboarding_v1_';
 const THEME_KEY = 'si_tutor_theme_v1';
 
 function getInitialProfile(): LearnerProfile {
@@ -43,12 +46,13 @@ function getInitialProfile(): LearnerProfile {
     // ignore storage errors
   }
   return {
-    uid: `learner_${Math.random().toString(36).slice(2, 8)}`,
-    displayName: 'Guest Learner',
+    uid: '',
+    displayName: 'Learner',
     audience: 'working_professional',
     experienceLevel: 'intermediate',
     goals: '',
     subjects: ['Financial Modeling', 'Data Analytics'],
+    onboardingCompleted: false,
   };
 }
 
@@ -63,6 +67,14 @@ export default function App() {
   });
 
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'register'>('signin');
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [pendingTabAfterAuth, setPendingTabAfterAuth] = useState<AppTab | null>(null);
+  const [onboardingRequired, setOnboardingRequired] = useState(false);
+  const forceOnboardingRef = useRef(false);
+
   const [profile, setProfile] = useState<LearnerProfile>(getInitialProfile);
   const [sessions, setSessions] = useState<SavedSessionSummary[]>(() => {
     try {
@@ -85,6 +97,7 @@ export default function App() {
 
   const [personalTopic, setPersonalTopic] = useState<string | undefined>(undefined);
   const [inviteRoomId, setInviteRoomId] = useState<string | null>(null);
+  const [pendingPaystackRef, setPendingPaystackRef] = useState<string | null>(null);
 
   // Paystack & entitlements state
   const [paystackConfigured, setPaystackConfigured] = useState(false);
@@ -119,20 +132,18 @@ export default function App() {
     const ref = params.get('reference') || params.get('trxref');
     if (room) {
       setInviteRoomId(room);
-      setActiveTab('classroom');
+      setPendingTabAfterAuth('classroom');
     } else if (autostart === '1') {
-      setActiveTab('personal');
+      setPendingTabAfterAuth('personal');
     } else if (ref) {
-      setActiveTab('billing');
-      void fetch(`/api/paystack/verify/${encodeURIComponent(ref)}`).then(() => {
-        void refreshBilling(profile.uid);
-      });
+      setPendingPaystackRef(ref);
+      setPendingTabAfterAuth('billing');
     }
   }, []);
 
-  // Load Paystack config
+  // Load public Paystack plans config
   useEffect(() => {
-    void fetch('/api/paystack/config')
+    void apiFetch('/api/paystack/config')
       .then((r) => r.json())
       .then((data) => {
         setPaystackConfigured(Boolean(data.configured));
@@ -141,9 +152,16 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  async function refreshBilling(uid: string) {
+  async function refreshBilling() {
+    if (!auth.currentUser) {
+      setSubscription(null);
+      setEffectivePlanId('free');
+      setTransactions([]);
+      setMonthlyLessonsUsed(0);
+      return;
+    }
     try {
-      const res = await fetch(`/api/billing/status?userId=${encodeURIComponent(uid)}`);
+      const res = await apiFetch('/api/billing/status');
       const data = await res.json();
       if (res.ok) {
         setSubscription(data.subscription || null);
@@ -152,68 +170,170 @@ export default function App() {
         setMonthlyLessonsUsed(Number(data.monthlyLessonsUsed) || 0);
       }
     } catch {
-      // ignore
+      // ignore transient network errors
     }
   }
-
-  useEffect(() => {
-    void refreshBilling(profile.uid);
-  }, [profile.uid]);
 
   // Firebase Auth listener
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
+      setAuthReady(true);
       if (user) {
+        setAuthNotice(null);
+        await refreshBilling();
         try {
-          const remoteProfile = await loadUserProfile(user.uid);
-          if (remoteProfile) {
-            setProfile(remoteProfile);
-          } else {
-            const merged: LearnerProfile = {
-              ...profile,
-              uid: user.uid,
-              displayName: user.displayName || profile.displayName || 'Learner',
-            };
-            setProfile(merged);
-            await saveUserProfile(merged);
+          const [remoteProfile, backendProfileRes] = await Promise.all([
+            loadUserProfile(user.uid).catch(() => null),
+            apiFetch('/api/profile')
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null),
+          ]);
+
+          const backendProfile = backendProfileRes?.profile as LearnerProfile | undefined;
+          let localOnboarded = false;
+          try {
+            localOnboarded = localStorage.getItem(`${LOCAL_ONBOARDING_PREFIX}${user.uid}`) === '1';
+          } catch {
+            localOnboarded = false;
           }
-          const remoteSessions = await listUserSessions(user.uid);
+
+          const hasCompletedOnboarding =
+            !forceOnboardingRef.current &&
+            Boolean(backendProfile?.onboardingCompleted || localOnboarded);
+
+          const merged: LearnerProfile = {
+            uid: user.uid,
+            displayName:
+              remoteProfile?.displayName ||
+              backendProfile?.displayName ||
+              user.displayName ||
+              (user.email ? user.email.split('@')[0] : 'Learner'),
+            audience:
+              remoteProfile?.audience || backendProfile?.audience || 'working_professional',
+            experienceLevel:
+              remoteProfile?.experienceLevel || backendProfile?.experienceLevel || 'intermediate',
+            goals: remoteProfile?.goals || backendProfile?.goals || '',
+            subjects:
+              remoteProfile?.subjects?.length
+                ? remoteProfile.subjects
+                : backendProfile?.subjects?.length
+                  ? backendProfile.subjects
+                  : ['Financial Modeling', 'Data Analytics'],
+            onboardingCompleted: hasCompletedOnboarding,
+          };
+
+          setProfile(merged);
+          setOnboardingRequired(!hasCompletedOnboarding);
+          forceOnboardingRef.current = false;
+
+          await saveUserProfile(merged).catch(() => {});
+          void apiFetch('/api/profile', {
+            method: 'PUT',
+            body: JSON.stringify(merged),
+          }).catch(() => {});
+
+          if (hasCompletedOnboarding && pendingTabAfterAuth) {
+            setActiveTab(pendingTabAfterAuth);
+            setPendingTabAfterAuth(null);
+          }
+
+          const remoteSessions = await listUserSessions(user.uid).catch(() => []);
           if (remoteSessions.length > 0) {
             setSessions(remoteSessions);
           }
-          const remoteAcademy = await listAcademyProgress(user.uid);
+          const remoteAcademy = await listAcademyProgress(user.uid).catch(() => ({}));
           if (Object.keys(remoteAcademy).length > 0) {
             setAcademyProgress(remoteAcademy);
           }
         } catch (err) {
           console.error('Syncing Firebase profile:', err);
         }
+      } else {
+        setOnboardingRequired(false);
+        setActiveTab('overview');
+        setSubscription(null);
+        setEffectivePlanId('free');
+        setTransactions([]);
+        setMonthlyLessonsUsed(0);
       }
     });
     return unsubscribe;
   }, []);
 
-  async function handleAuthClick() {
+  // Verify Paystack callback reference once authenticated
+  useEffect(() => {
+    if (!pendingPaystackRef) return;
+    if (!firebaseUser) {
+      setAuthNotice('Sign in to finish verifying your Paystack payment.');
+      setAuthModalMode('signin');
+      setAuthModalOpen(true);
+      return;
+    }
+    const ref = pendingPaystackRef;
+    setPendingPaystackRef(null);
+    void apiFetch(`/api/paystack/verify/${encodeURIComponent(ref)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        await refreshBilling();
+        if (res.ok && data.verified) {
+          await handleCompleteOnboarding({ ...profile, onboardingCompleted: true });
+          setActiveTab('billing');
+        }
+      })
+      .catch(() => {});
+  }, [pendingPaystackRef, firebaseUser]);
+
+  function openAuthPrompt(
+    modeOrMessage?: 'signin' | 'register' | string,
+    optionalMessage?: string,
+    nextTab?: AppTab
+  ) {
+    if (modeOrMessage === 'signin' || modeOrMessage === 'register') {
+      setAuthModalMode(modeOrMessage);
+      setAuthNotice(optionalMessage || null);
+    } else {
+      setAuthModalMode('signin');
+      setAuthNotice(modeOrMessage || null);
+    }
+    if (nextTab) {
+      setPendingTabAfterAuth(nextTab);
+    }
+    setAuthModalOpen(true);
+  }
+
+  function handleSelectTab(tab: AppTab) {
+    if (tab !== 'overview' && !firebaseUser) {
+      openAuthPrompt(
+        'register',
+        'Create an account or sign in to access Personal Tutoring, Live Classrooms, Academy, History, and Billing.',
+        tab
+      );
+      return;
+    }
+    if (firebaseUser && onboardingRequired && tab !== 'overview') {
+      return;
+    }
+    setActiveTab(tab);
+  }
+
+  async function handleAuthClick(mode: 'signin' | 'register' = 'signin') {
     setAuthMessage(null);
     if (firebaseUser) {
       await signOutUser();
+      setActiveTab('overview');
+      setOnboardingRequired(false);
       setAuthMessage('Signed out.');
       return;
     }
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthMessage(
-        err instanceof Error ? err.message : 'Google Sign-In popup was closed or blocked.'
-      );
-    }
+    openAuthPrompt(mode);
   }
 
   async function handleSaveProfile(next: LearnerProfile) {
+    const uid = firebaseUser?.uid || next.uid;
     const updated: LearnerProfile = {
       ...next,
-      uid: firebaseUser?.uid || next.uid,
+      uid,
     };
     setProfile(updated);
     try {
@@ -222,8 +342,41 @@ export default function App() {
       // ignore
     }
     if (firebaseUser) {
-      await saveUserProfile(updated);
+      await saveUserProfile(updated).catch(() => {});
+      await apiFetch('/api/profile', {
+        method: 'PUT',
+        body: JSON.stringify(updated),
+      }).catch(() => {});
     }
+  }
+
+  async function handleCompleteOnboarding(nextProfile: LearnerProfile) {
+    const uid = firebaseUser?.uid || nextProfile.uid;
+    const completed: LearnerProfile = {
+      ...nextProfile,
+      uid,
+      onboardingCompleted: true,
+    };
+    setProfile(completed);
+    setOnboardingRequired(false);
+    try {
+      localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(completed));
+      if (uid) {
+        localStorage.setItem(`${LOCAL_ONBOARDING_PREFIX}${uid}`, '1');
+      }
+    } catch {
+      // ignore
+    }
+    if (firebaseUser) {
+      await saveUserProfile(completed).catch(() => {});
+      await apiFetch('/api/profile', {
+        method: 'PUT',
+        body: JSON.stringify(completed),
+      }).catch(() => {});
+    }
+    const targetTab = pendingTabAfterAuth || 'personal';
+    setPendingTabAfterAuth(null);
+    setActiveTab(targetTab);
   }
 
   async function handleSaveSession(session: {
@@ -236,9 +389,10 @@ export default function App() {
     attendanceCount?: number;
     snapshots?: BoardSnapshot[];
   }) {
+    if (!firebaseUser) return;
     const record: SavedSessionSummary = {
       id: session.id,
-      ownerId: profile.uid,
+      ownerId: firebaseUser.uid,
       mode: session.mode,
       title: session.title,
       topic: session.topic,
@@ -258,12 +412,14 @@ export default function App() {
       }
       return next;
     });
-    if (firebaseUser) {
-      await saveTeachingSessionRecord(record);
-    }
+    await saveTeachingSessionRecord(record).catch(() => {});
   }
 
   async function handleToggleModuleComplete(pathId: string, moduleId: string) {
+    if (!firebaseUser) {
+      openAuthPrompt('signin', 'Sign in to track Academy progress.');
+      return;
+    }
     const current = academyProgress[moduleId] || 'not_started';
     const nextStatus: 'not_started' | 'in_progress' | 'completed' =
       current === 'completed' ? 'in_progress' : 'completed';
@@ -276,46 +432,72 @@ export default function App() {
       }
       return next;
     });
-    if (firebaseUser) {
-      await saveAcademyModuleProgress({
-        userId: firebaseUser.uid,
-        pathId,
-        moduleId,
-        status: nextStatus,
-      });
-    }
+    await saveAcademyModuleProgress({
+      userId: firebaseUser.uid,
+      pathId,
+      moduleId,
+      status: nextStatus,
+    }).catch(() => {});
   }
 
   const activePlan =
     plans.find((p) => p.id === effectivePlanId) || DEFAULT_PLANS[effectivePlanId];
+  const isAuthenticated = Boolean(firebaseUser);
+  const isOnboarding = isAuthenticated && onboardingRequired;
 
   function handleRequestUpgrade(reason: string) {
     setUpgradeBanner(reason);
-    setActiveTab('billing');
+    handleSelectTab('billing');
   }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <TopBar
         activeTab={activeTab}
+        isAuthenticated={isAuthenticated}
+        isOnboarding={isOnboarding}
         userEmail={firebaseUser?.email || null}
         userName={profile.displayName}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         onAuthClick={handleAuthClick}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        notice={authNotice}
+        onAuthSuccess={({ isNewSignup }) => {
+          if (isNewSignup) {
+            forceOnboardingRef.current = true;
+            setOnboardingRequired(true);
+          }
+        }}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthNotice(null);
+        }}
       />
 
       {/* Quiet Context & Theme Bar */}
       <div className="border-b border-slate-200/80 dark:border-slate-800/80 bg-white/60 dark:bg-slate-950/60">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-10 flex items-center justify-between gap-2 sm:gap-4 text-xs text-slate-600 dark:text-slate-400">
           <div className="min-w-0 flex-1 flex items-center gap-1.5 sm:gap-2 truncate">
-            <span className="truncate">
-              <span className="hidden sm:inline">Profile: </span>
-              <strong className="text-slate-800 dark:text-slate-200">{profile.displayName}</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="whitespace-nowrap shrink-0">
-              Plan: <strong className="text-emerald-700 dark:text-emerald-400">{activePlan.name}</strong>
-            </span>
+            {isAuthenticated ? (
+              <>
+                <span className="truncate">
+                  <span className="hidden sm:inline">Profile: </span>
+                  <strong className="text-slate-800 dark:text-slate-200">{profile.displayName}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap shrink-0">
+                  Plan: <strong className="text-emerald-700 dark:text-emerald-400">{activePlan.name}</strong>
+                </span>
+              </>
+            ) : (
+              <span className="truncate">
+                Sign in or create an account to start onboarding and access all SI-Tutor features
+              </span>
+            )}
             {authMessage && (
               <>
                 <span aria-hidden="true">·</span>
@@ -338,83 +520,131 @@ export default function App() {
       </div>
 
       <main className="flex-1">
-        {activeTab === 'overview' && (
+        {!authReady ? (
+          <div className="flex items-center justify-center py-24 text-xs text-slate-500 dark:text-slate-400 gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+            Checking authentication status...
+          </div>
+        ) : !isAuthenticated ? (
           <OverviewView
+            isAuthenticated={false}
             profile={profile}
             onSaveProfile={handleSaveProfile}
-            onNavigate={setActiveTab}
+            onNavigate={handleSelectTab}
             onQuickStartTopic={(topic) => {
               setPersonalTopic(topic);
-              setActiveTab('personal');
+              handleSelectTab('personal');
             }}
+            onRequireAuth={(mode, msg, nextTab) => openAuthPrompt(mode, msg, nextTab)}
           />
-        )}
-
-        {activeTab === 'personal' && (
-          <PersonalTutorView
+        ) : isOnboarding ? (
+          <OnboardingView
             profile={profile}
-            initialTopic={personalTopic}
-            allowPdfExport={activePlan.allowPdfExport}
-            allowReplay={activePlan.allowReplay}
-            onSaveSession={handleSaveSession}
-            onRequestUpgrade={handleRequestUpgrade}
-          />
-        )}
-
-        {activeTab === 'classroom' && (
-          <ClassroomView
-            profile={profile}
-            initialRoomId={inviteRoomId}
-            allowPdfExport={activePlan.allowPdfExport}
-            allowReplay={activePlan.allowReplay}
-            onRequestUpgrade={handleRequestUpgrade}
-            onSaveSessionToHistory={handleSaveSession}
-          />
-        )}
-
-        {activeTab === 'academy' && (
-          <AcademyView
-            selectedAudience={profile.audience}
-            moduleProgress={academyProgress}
-            onToggleModuleComplete={handleToggleModuleComplete}
-            onLaunchModuleInTutor={(topic, pathId, moduleId) => {
-              setPersonalTopic(topic);
-              setActiveTab('personal');
-              if (firebaseUser) {
-                void saveAcademyModuleProgress({
-                  userId: firebaseUser.uid,
-                  pathId,
-                  moduleId,
-                  status: 'in_progress',
-                });
+            userEmail={firebaseUser?.email || ''}
+            plans={plans}
+            effectivePlanId={effectivePlanId}
+            paystackConfigured={paystackConfigured}
+            onSaveProfile={handleSaveProfile}
+            onCompleteOnboarding={handleCompleteOnboarding}
+            onBeforeCheckout={async () => {
+              await handleSaveProfile({ ...profile, onboardingCompleted: true });
+              try {
+                if (firebaseUser?.uid) {
+                  localStorage.setItem(`${LOCAL_ONBOARDING_PREFIX}${firebaseUser.uid}`, '1');
+                }
+              } catch {
+                // ignore
               }
             }}
           />
-        )}
+        ) : (
+          <>
+            {activeTab === 'overview' && (
+              <OverviewView
+                isAuthenticated={true}
+                profile={profile}
+                onSaveProfile={handleSaveProfile}
+                onNavigate={handleSelectTab}
+                onQuickStartTopic={(topic) => {
+                  setPersonalTopic(topic);
+                  setActiveTab('personal');
+                }}
+                onRequireAuth={(mode, msg, nextTab) => openAuthPrompt(mode, msg, nextTab)}
+              />
+            )}
 
-        {activeTab === 'history' && (
-          <HistoryView
-            sessions={sessions}
-            onReopenTopic={(topic) => {
-              setPersonalTopic(topic);
-              setActiveTab('personal');
-            }}
-          />
-        )}
+            {activeTab === 'personal' && (
+              <PersonalTutorView
+                profile={profile}
+                isAuthenticated={true}
+                initialTopic={personalTopic}
+                allowPdfExport={activePlan.allowPdfExport}
+                allowReplay={activePlan.allowReplay}
+                onSaveSession={handleSaveSession}
+                onRequestUpgrade={handleRequestUpgrade}
+                onRequireAuth={(msg) => openAuthPrompt('signin', msg)}
+              />
+            )}
 
-        {activeTab === 'billing' && (
-          <BillingView
-            userId={profile.uid}
-            defaultEmail={firebaseUser?.email || ''}
-            paystackConfigured={paystackConfigured}
-            plans={plans}
-            subscription={subscription}
-            effectivePlanId={effectivePlanId}
-            transactions={transactions}
-            monthlyLessonsUsed={monthlyLessonsUsed}
-            upgradeBannerMessage={upgradeBanner}
-            onRefreshBilling={() => refreshBilling(profile.uid)}
-          />
+            {activeTab === 'classroom' && (
+              <ClassroomView
+                profile={profile}
+                isAuthenticated={true}
+                initialRoomId={inviteRoomId}
+                allowPdfExport={activePlan.allowPdfExport}
+                allowReplay={activePlan.allowReplay}
+                onRequestUpgrade={handleRequestUpgrade}
+                onRequireAuth={(msg) => openAuthPrompt('signin', msg)}
+                onSaveSessionToHistory={handleSaveSession}
+              />
+            )}
+
+            {activeTab === 'academy' && (
+              <AcademyView
+                selectedAudience={profile.audience}
+                moduleProgress={academyProgress}
+                onToggleModuleComplete={handleToggleModuleComplete}
+                onLaunchModuleInTutor={(topic, pathId, moduleId) => {
+                  setPersonalTopic(topic);
+                  setActiveTab('personal');
+                  if (firebaseUser) {
+                    void saveAcademyModuleProgress({
+                      userId: firebaseUser.uid,
+                      pathId,
+                      moduleId,
+                      status: 'in_progress',
+                    });
+                  }
+                }}
+              />
+            )}
+
+            {activeTab === 'history' && (
+              <HistoryView
+                sessions={sessions}
+                onReopenTopic={(topic) => {
+                  setPersonalTopic(topic);
+                  setActiveTab('personal');
+                }}
+              />
+            )}
+
+            {activeTab === 'billing' && (
+              <BillingView
+                isAuthenticated={true}
+                defaultEmail={firebaseUser?.email || ''}
+                paystackConfigured={paystackConfigured}
+                plans={plans}
+                subscription={subscription}
+                effectivePlanId={effectivePlanId}
+                transactions={transactions}
+                monthlyLessonsUsed={monthlyLessonsUsed}
+                upgradeBannerMessage={upgradeBanner}
+                onRefreshBilling={refreshBilling}
+                onRequireAuth={(msg) => openAuthPrompt('signin', msg)}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -422,16 +652,16 @@ export default function App() {
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <span>SI-Tutor — Interactive AI Teaching Platform</span>
           <div className="flex items-center gap-4">
-            <button type="button" onClick={() => setActiveTab('personal')} className="hover:text-slate-900 dark:hover:text-white">
+            <button type="button" onClick={() => handleSelectTab('personal')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Personal
             </button>
-            <button type="button" onClick={() => setActiveTab('classroom')} className="hover:text-slate-900 dark:hover:text-white">
+            <button type="button" onClick={() => handleSelectTab('classroom')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Classroom
             </button>
-            <button type="button" onClick={() => setActiveTab('academy')} className="hover:text-slate-900 dark:hover:text-white">
+            <button type="button" onClick={() => handleSelectTab('academy')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Academy
             </button>
-            <button type="button" onClick={() => setActiveTab('billing')} className="hover:text-slate-900 dark:hover:text-white">
+            <button type="button" onClick={() => handleSelectTab('billing')} className="hover:text-slate-900 dark:hover:text-white cursor-pointer">
               Plans
             </button>
           </div>

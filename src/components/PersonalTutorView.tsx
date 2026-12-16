@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BookmarkCheck, FileText, Loader2 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 import type {
   AiCapability,
   BoardOperation,
@@ -22,6 +23,7 @@ import { TeachingOrchestratorPanel, type GatewayMetaBadge } from './TeachingOrch
 
 interface Props {
   profile: LearnerProfile;
+  isAuthenticated: boolean;
   initialTopic?: string;
   allowPdfExport: boolean;
   allowReplay: boolean;
@@ -35,6 +37,7 @@ interface Props {
     snapshots: BoardSnapshot[];
   }) => Promise<void>;
   onRequestUpgrade: (reason: string) => void;
+  onRequireAuth: (message?: string) => void;
 }
 
 const DEFAULT_PERSONAL_BOARD: WhiteboardElement[] = [
@@ -70,11 +73,13 @@ const DEFAULT_PERSONAL_BOARD: WhiteboardElement[] = [
 
 export function PersonalTutorView({
   profile,
+  isAuthenticated,
   initialTopic,
   allowPdfExport,
   allowReplay,
   onSaveSession,
   onRequestUpgrade,
+  onRequireAuth,
 }: Props) {
   const [sessionId] = useState(() => `personal_${Date.now()}`);
   const [elements, setElements] = useState<WhiteboardElement[]>(DEFAULT_PERSONAL_BOARD);
@@ -106,10 +111,10 @@ export function PersonalTutorView({
   const [gatewayMeta, setGatewayMeta] = useState<GatewayMetaBadge | null>(null);
 
   useEffect(() => {
-    if (initialTopic && initialTopic !== orchestration.topic && orchestration.steps.length === 0) {
+    if (isAuthenticated && initialTopic && initialTopic !== orchestration.topic && orchestration.steps.length === 0) {
       void handleStartLesson({ topic: initialTopic, sourceType: 'topic' });
     }
-  }, [initialTopic]);
+  }, [initialTopic, isAuthenticated]);
 
   function applyAndLogOp(op: BoardOperation) {
     setElements((prev) => applyBoardOperation(prev, op));
@@ -122,15 +127,17 @@ export function PersonalTutorView({
     documentText?: string;
     capability?: AiCapability;
   }) {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to generate AI-guided lessons and save your progress.');
+      return;
+    }
     setLoadingLesson(true);
     setErrorMessage(null);
     setSummaryText(null);
     try {
-      const res = await fetch('/api/ai/lesson', {
+      const res = await apiFetch('/api/ai/lesson', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
           topic: params.topic,
           audience: profile.audience,
           experienceLevel: profile.experienceLevel,
@@ -141,7 +148,9 @@ export function PersonalTutorView({
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 403 && data.requiredPlan) {
+        if (res.status === 401) {
+          onRequireAuth('Sign in to continue generating AI lessons.');
+        } else if (res.status === 403 && data.requiredPlan) {
           onRequestUpgrade(data.error);
         }
         setErrorMessage(data.error || 'Could not generate lesson.');
@@ -168,17 +177,18 @@ export function PersonalTutorView({
   }
 
   async function handleInterruptQuestion(question: string, capability?: AiCapability) {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to ask live AI tutoring questions.');
+      return;
+    }
     setLoadingInterrupt(true);
     setErrorMessage(null);
     const currentStep = orchestration.steps[orchestration.currentStepIndex];
     try {
-      const res = await fetch('/api/ai/interrupt', {
+      const res = await apiFetch('/api/ai/interrupt', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
           question,
-          askedBy: profile.displayName || 'Learner',
           topic: orchestration.topic || 'Current Topic',
           currentStepTitle: currentStep?.title || 'Introduction',
           currentStepSummary: currentStep?.explanation || '',
@@ -189,7 +199,9 @@ export function PersonalTutorView({
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 403 && data.requiredPlan) {
+        if (res.status === 401) {
+          onRequireAuth('Sign in to continue asking AI tutoring questions.');
+        } else if (res.status === 403 && data.requiredPlan) {
           onRequestUpgrade(data.error);
         }
         setErrorMessage(data.error || 'Unable to process question.');
@@ -215,16 +227,18 @@ export function PersonalTutorView({
   }
 
   async function handleGenerateAssessment() {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to run diagnostic practice checks.');
+      return;
+    }
     const currentStep = orchestration.steps[orchestration.currentStepIndex];
     if (!orchestration.topic && !currentStep) return;
     setLoadingAssessment(true);
     setErrorMessage(null);
     try {
-      const res = await fetch('/api/ai/assess', {
+      const res = await apiFetch('/api/ai/assess', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId: profile.uid,
           topic: orchestration.topic || currentStep?.title,
           audience: profile.audience,
           experienceLevel: profile.experienceLevel,
@@ -233,7 +247,9 @@ export function PersonalTutorView({
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 403 && data.requiredPlan) {
+        if (res.status === 401) {
+          onRequireAuth('Sign in to generate practice assessments.');
+        } else if (res.status === 403 && data.requiredPlan) {
           onRequestUpgrade(data.error);
         }
         setErrorMessage(data.error || 'Unable to generate practice assessment.');
@@ -308,12 +324,10 @@ export function PersonalTutorView({
     setErrorMessage(null);
     let finalSummary = summaryText || `Completed ${orchestration.conceptProgress}% of "${orchestration.topic || 'Personal Study'}".`;
     try {
-      if (orchestration.steps.length > 0) {
-        const res = await fetch('/api/ai/summarize', {
+      if (orchestration.steps.length > 0 && isAuthenticated) {
+        const res = await apiFetch('/api/ai/summarize', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            userId: profile.uid,
             topic: orchestration.topic,
             messages: orchestration.steps.slice(0, orchestration.currentStepIndex + 1).map((s) => ({
               senderName: 'SI-Tutor AI',

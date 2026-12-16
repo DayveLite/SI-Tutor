@@ -8,6 +8,7 @@ import {
   Save,
   ShieldCheck,
 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 import type {
   AiCapability,
   AiUsageRecord,
@@ -17,13 +18,14 @@ import type {
 } from '../shared/types';
 
 interface Props {
-  userId: string;
-  adminEmail: string;
+  isAuthenticated: boolean;
+  onRequireAuth: (message?: string) => void;
 }
 
 interface GatewayApiResponse {
   configured: boolean;
   baseUrl: string;
+  isAdmin: boolean;
   models: OpenRouterModelSpec[];
   capabilityRoutes: Record<AiCapability, CapabilityModelAssignment>;
   usageSummary: AiUsageSummary;
@@ -38,7 +40,7 @@ const CAPABILITY_ORDER: AiCapability[] = [
   'assessments',
 ];
 
-export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
+export function AiGatewayAdminPanel({ isAuthenticated, onRequireAuth }: Props) {
   const [loading, setLoading] = useState(true);
   const [savingCap, setSavingCap] = useState<AiCapability | null>(null);
   const [gateway, setGateway] = useState<GatewayApiResponse | null>(null);
@@ -59,13 +61,19 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
   const [newModelReasoning, setNewModelReasoning] = useState(false);
 
   async function fetchGateway() {
+    if (!isAuthenticated) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const res = await fetch(`/api/ai/gateway?userId=${encodeURIComponent(userId)}`);
+      const res = await apiFetch('/api/ai/gateway');
       const data = (await res.json()) as GatewayApiResponse;
       if (res.ok) {
         setGateway(data);
         setDraftRoutes(data.capabilityRoutes);
+      } else {
+        setNotice({ type: 'err', text: 'Sign in to view AI gateway usage and configuration.' });
       }
     } catch {
       setNotice({ type: 'err', text: 'Could not load OpenRouter gateway configuration.' });
@@ -76,7 +84,7 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
 
   useEffect(() => {
     void fetchGateway();
-  }, [userId]);
+  }, [isAuthenticated]);
 
   async function handleSaveCapability(cap: AiCapability) {
     if (!draftRoutes) return;
@@ -84,11 +92,9 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
     setSavingCap(cap);
     setNotice(null);
     try {
-      const res = await fetch('/api/ai/gateway/config', {
+      const res = await apiFetch('/api/ai/gateway/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          adminEmail,
           capability: cap,
           primaryModelId: route.primaryModelId,
           fallbackModelIds: route.fallbackModelIds,
@@ -118,14 +124,16 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
   async function handleResetDefaults() {
     setNotice(null);
     try {
-      const res = await fetch('/api/ai/gateway/config', {
+      const res = await apiFetch('/api/ai/gateway/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ adminEmail, action: 'reset_defaults' }),
+        body: JSON.stringify({ action: 'reset_defaults' }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setNotice({ type: 'ok', text: 'Restored default OpenRouter model registry and capability assignments.' });
         await fetchGateway();
+      } else {
+        setNotice({ type: 'err', text: data.error || 'Administrator access required.' });
       }
     } catch {
       setNotice({ type: 'err', text: 'Could not reset defaults.' });
@@ -134,13 +142,15 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
 
   async function handleToggleModel(modelId: string, enabled: boolean) {
     setNotice(null);
-    const res = await fetch('/api/ai/gateway/config', {
+    const res = await apiFetch('/api/ai/gateway/config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ adminEmail, toggleModelId: modelId, enabled }),
+      body: JSON.stringify({ toggleModelId: modelId, enabled }),
     });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       await fetchGateway();
+    } else {
+      setNotice({ type: 'err', text: data.error || 'Administrator access required.' });
     }
   }
 
@@ -155,11 +165,9 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
     }
     setNotice(null);
     try {
-      const res = await fetch('/api/ai/gateway/config', {
+      const res = await apiFetch('/api/ai/gateway/config', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          adminEmail,
           registerModel: {
             id: newModelId.trim(),
             label: newModelLabel.trim() || newModelId.trim(),
@@ -190,6 +198,26 @@ export function AiGatewayAdminPanel({ userId, adminEmail }: Props) {
     } catch {
       setNotice({ type: 'err', text: 'Network error registering model.' });
     }
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
+        <h2 className="text-base font-bold text-slate-900 dark:text-white">
+          Sign in to inspect your AI Gateway usage
+        </h2>
+        <p className="text-xs text-slate-600 dark:text-slate-400">
+          OpenRouter gateway usage telemetry and administrator model routing require Firebase authentication.
+        </p>
+        <button
+          type="button"
+          onClick={() => onRequireAuth('Sign in to access OpenRouter AI Gateway telemetry and settings.')}
+          className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+        >
+          Sign In
+        </button>
+      </div>
+    );
   }
 
   if (loading && !gateway) {

@@ -6,6 +6,7 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
+import { apiFetch } from '../lib/api';
 import type {
   PaymentTransaction,
   PlanConfig,
@@ -15,7 +16,7 @@ import type {
 import { AiGatewayAdminPanel } from './AiGatewayAdminPanel';
 
 interface Props {
-  userId: string;
+  isAuthenticated: boolean;
   defaultEmail: string;
   paystackConfigured: boolean;
   plans: PlanConfig[];
@@ -25,10 +26,11 @@ interface Props {
   monthlyLessonsUsed: number;
   upgradeBannerMessage?: string | null;
   onRefreshBilling: () => Promise<void>;
+  onRequireAuth: (message?: string) => void;
 }
 
 export function BillingView({
-  userId,
+  isAuthenticated,
   defaultEmail,
   paystackConfigured,
   plans,
@@ -38,6 +40,7 @@ export function BillingView({
   monthlyLessonsUsed,
   upgradeBannerMessage,
   onRefreshBilling,
+  onRequireAuth,
 }: Props) {
   const [activeSection, setActiveSection] = useState<'paystack' | 'ai_gateway'>('paystack');
   const [email, setEmail] = useState(defaultEmail);
@@ -57,6 +60,10 @@ export function BillingView({
   }, [defaultEmail, email]);
 
   async function handleCheckout(planId: PlanId) {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in with your account to upgrade or manage subscriptions.');
+      return;
+    }
     if (planId === 'free') {
       await handleDowngrade();
       return;
@@ -71,11 +78,9 @@ export function BillingView({
     setLoadingPlan(planId);
     setFeedback(null);
     try {
-      const res = await fetch('/api/paystack/initialize', {
+      const res = await apiFetch('/api/paystack/initialize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          userId,
           email: email.trim(),
           planId,
           callbackUrl: window.location.origin,
@@ -83,6 +88,9 @@ export function BillingView({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 401) {
+          onRequireAuth('Sign in to initialize Paystack checkout.');
+        }
         setFeedback({ type: 'err', text: data.error || 'Could not initialize Paystack payment.' });
         return;
       }
@@ -91,7 +99,6 @@ export function BillingView({
         type: 'ok',
         text: `Paystack transaction initialized (${data.reference}). Complete payment in the Paystack window, then click Verify Reference.`,
       });
-      // Redirect current SPA safely or provide direct checkout link without window.open
       if (data.authorizationUrl) {
         window.location.assign(data.authorizationUrl);
       }
@@ -103,11 +110,15 @@ export function BillingView({
   }
 
   async function handleVerifyReference() {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to verify a Paystack payment reference.');
+      return;
+    }
     if (!verifyRef.trim()) return;
     setVerifying(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/paystack/verify/${encodeURIComponent(verifyRef.trim())}`);
+      const res = await apiFetch(`/api/paystack/verify/${encodeURIComponent(verifyRef.trim())}`);
       const data = await res.json();
       if (!res.ok) {
         setFeedback({ type: 'err', text: data.error || 'Verification failed.' });
@@ -130,13 +141,16 @@ export function BillingView({
   }
 
   async function handleCancelSubscription() {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to manage your subscription.');
+      return;
+    }
     setCanceling(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/paystack/cancel', {
+      const res = await apiFetch('/api/paystack/cancel', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({}),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -154,13 +168,16 @@ export function BillingView({
   }
 
   async function handleDowngrade() {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to manage your subscription.');
+      return;
+    }
     setCanceling(true);
     setFeedback(null);
     try {
-      const res = await fetch('/api/paystack/downgrade', {
+      const res = await apiFetch('/api/paystack/downgrade', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId }),
+        body: JSON.stringify({}),
       });
       if (res.ok) {
         setFeedback({ type: 'ok', text: 'Plan downgraded to Free Starter.' });
@@ -228,7 +245,10 @@ export function BillingView({
       </div>
 
       {activeSection === 'ai_gateway' ? (
-        <AiGatewayAdminPanel userId={userId} adminEmail={email || defaultEmail} />
+        <AiGatewayAdminPanel
+          isAuthenticated={isAuthenticated}
+          onRequireAuth={onRequireAuth}
+        />
       ) : (
         <>
 
