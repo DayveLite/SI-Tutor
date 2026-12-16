@@ -1,0 +1,6 @@
+{
+  "name": "SI-Tutor",
+  "description": "AI Teaching Platform with Interactive Whiteboards, Live Collaborative Classrooms, Structured Academy Learning Paths, and Paystack Subscriptions.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

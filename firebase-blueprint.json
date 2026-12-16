@@ -1,0 +1,216 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner or educator profile with audience segment, learning goals, subjects, and experience level.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "audience": {
+          "type": "string",
+          "description": "Learner or educator category",
+          "enum": [
+            "secondary_student",
+            "university_student",
+            "college_student",
+            "teacher_educator",
+            "working_professional",
+            "developer_tech",
+            "entrepreneur",
+            "certification_candidate",
+            "independent_learner",
+            "lifelong_learner"
+          ]
+        },
+        "experienceLevel": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "advanced", "expert"]
+        },
+        "goals": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "subjects": {
+          "type": "array",
+          "description": "Selected subjects or professional interests (max 15)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "audience", "experienceLevel", "createdAt", "updatedAt"]
+    },
+    "TeachingSession": {
+      "title": "TeachingSession",
+      "description": "Saved personal or classroom teaching session record with summary and progress.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["personal", "classroom_small", "classroom_large", "academy"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "conceptProgress": {
+          "type": "number"
+        },
+        "attendanceCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "mode", "title", "topic", "createdAt", "updatedAt"]
+    },
+    "BoardSnapshot": {
+      "title": "BoardSnapshot",
+      "description": "Saved whiteboard snapshot metadata linked to a teaching session.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "elementsCount": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "sessionId", "ownerId", "title", "elementsCount", "createdAt"]
+    },
+    "AcademyProgress": {
+      "title": "AcademyProgress",
+      "description": "Tracks completion of structured SI-Tutor Academy learning path modules.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pathId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "moduleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "completed"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "pathId", "moduleId", "status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user's personal learner/educator profile."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TeachingSession" },
+      "description": "Teaching session summaries and progress owned by a user."
+    },
+    "/sessions/{sessionId}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/BoardSnapshot" },
+      "description": "Whiteboard snapshots belonging to a teaching session."
+    },
+    "/academyProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/AcademyProgress" },
+      "description": "Academy module completion status per user."
+    }
+  }
+}

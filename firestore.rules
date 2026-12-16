@@ -1,0 +1,196 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidAudience(val) {
+      return val in [
+        'secondary_student',
+        'university_student',
+        'college_student',
+        'teacher_educator',
+        'working_professional',
+        'developer_tech',
+        'entrepreneur',
+        'certification_candidate',
+        'independent_learner',
+        'lifelong_learner'
+      ];
+    }
+
+    function isValidExperience(val) {
+      return val in ['beginner', 'intermediate', 'advanced', 'expert'];
+    }
+
+    function isValidSessionMode(val) {
+      return val in ['personal', 'classroom_small', 'classroom_large', 'academy'];
+    }
+
+    function isValidProgressStatus(val) {
+      return val in ['not_started', 'in_progress', 'completed'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'audience', 'experienceLevel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'audience', 'experienceLevel', 'goals', 'subjects', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidAudience(data.audience)
+        && isValidExperience(data.experienceLevel)
+        && (!('goals' in data) || (data.goals is string && data.goals.size() <= 500))
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 15 && (data.subjects.size() == 0 || (data.subjects[0] is string && data.subjects[0].size() <= 80))))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeachingSession(data, sessionId) {
+      return data.keys().hasAll(['id', 'ownerId', 'mode', 'title', 'topic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'mode', 'title', 'topic', 'audience', 'summary', 'conceptProgress', 'attendanceCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == sessionId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidSessionMode(data.mode)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 240
+        && (!('audience' in data) || (data.audience is string && data.audience.size() >= 1 && data.audience.size() <= 64))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 4000))
+        && (!('conceptProgress' in data) || (data.conceptProgress is number && data.conceptProgress >= 0 && data.conceptProgress <= 100))
+        && (!('attendanceCount' in data) || (data.attendanceCount is number && data.attendanceCount >= 0 && data.attendanceCount <= 10000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBoardSnapshot(data, sessionId, snapshotId) {
+      return data.keys().hasAll(['id', 'sessionId', 'ownerId', 'title', 'elementsCount', 'createdAt'])
+        && data.keys().hasOnly(['id', 'sessionId', 'ownerId', 'title', 'elementsCount', 'notes', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == snapshotId
+        && isValidId(data.sessionId)
+        && data.sessionId == sessionId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.elementsCount is number && data.elementsCount >= 0 && data.elementsCount <= 10000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAcademyProgress(data, progressId) {
+      return data.keys().hasAll(['id', 'userId', 'pathId', 'moduleId', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'pathId', 'moduleId', 'status', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == progressId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.pathId is string && data.pathId.size() >= 1 && data.pathId.size() <= 80
+        && data.moduleId is string && data.moduleId.size() >= 1 && data.moduleId.size() <= 80
+        && isValidProgressStatus(data.status)
+        && data.updatedAt is timestamp;
+    }
+
+    // User Profiles (strictly private to owner)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'audience', 'experienceLevel', 'goals', 'subjects', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Teaching Sessions
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidTeachingSession(incoming(), sessionId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isSignedIn()
+        && existing().ownerId == request.auth.uid
+        && isValidTeachingSession(incoming(), sessionId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'topic', 'audience', 'summary', 'conceptProgress', 'attendanceCount', 'updatedAt']);
+      allow delete: if isValidId(sessionId) && isSignedIn() && existing().ownerId == request.auth.uid;
+
+      // Board Snapshots subcollection (Master Gate checks parent session)
+      match /snapshots/{snapshotId} {
+        allow get: if isValidId(sessionId) && isValidId(snapshotId) && isSignedIn()
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow list: if isValidId(sessionId) && isSignedIn()
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow create: if isValidId(sessionId) && isValidId(snapshotId) && isSignedIn()
+          && isValidBoardSnapshot(incoming(), sessionId, snapshotId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isValidId(sessionId) && isValidId(snapshotId) && isSignedIn()
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    // Academy Progress
+    match /academyProgress/{progressId} {
+      allow get: if isValidId(progressId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(progressId)
+        && isSignedIn()
+        && isValidAcademyProgress(incoming(), progressId)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(progressId)
+        && isSignedIn()
+        && existing().userId == request.auth.uid
+        && isValidAcademyProgress(incoming(), progressId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().pathId == existing().pathId
+        && incoming().moduleId == existing().moduleId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isValidId(progressId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+  }
+}
